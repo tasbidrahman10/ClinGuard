@@ -19,6 +19,9 @@ Features of every training, calibration and development study are cached in runs
 (git-ignored; never committed). --direct adds the torchxrayvision model's own output as a score without any
 training (cut-off still on calibration). --combine concatenates the cached features of several encoders.
 --upload writes classifier/<name>/{predictions,report}.json to the private store.
+--per-site (decision I36) fits the logistic regressions and cut-offs of each hospital on its own training and
+calibration studies only and names findings for that hospital's own studies (name suffix _per_site); a
+finding with a single class among a hospital's training studies is never named there.
 """
 import argparse
 import json
@@ -186,6 +189,7 @@ def main(argv=None):
                    help="what the logistic regression sees for torchxrayvision encoders")
     p.add_argument("--direct", action="store_true", help="also the torchxrayvision outputs as scores, no training")
     p.add_argument("--upload", action="store_true", help="write classifier/<name>/ to the store")
+    p.add_argument("--per-site", action="store_true", help="each hospital's own heads for its own studies (I36)")
     p.add_argument("--partition", default="skew_v1")
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--work-dir", default="runs_work")
@@ -201,8 +205,10 @@ def main(argv=None):
     from clinguard.utils.hf_sync import HFStore
     store = HFStore(a.hf_repo)
     m = dataset.verify_source(a.raw_dir, a.manifest_dir, a.partition)
-    examples = {r: [e for s in m["sites"] for e in dataset.load_examples(a.raw_dir, a.images_dir, a.manifest_dir,
-                                                                          a.partition, s, r)] for r in ROLES}
+    by_site = {s: {r: dataset.load_examples(a.raw_dir, a.images_dir, a.manifest_dir, a.partition, s, r) for r in ROLES}
+               for s in m["sites"]}
+    examples = {r: [e for s in m["sites"] for e in by_site[s][r]] for r in ROLES}
+    site_of = {e.uid: s for s in m["sites"] for r in ROLES for e in by_site[s][r]}
     labels = {"train": json.loads(store.read_bytes("labels/chexbert_train.json")),
               "calibration": json.loads(store.read_bytes("labels/chexbert_calibration.json"))}
     dev_labels = json.loads(store.read_bytes("diagnostics/dev_ref_labels_chexbert.json"))
@@ -221,6 +227,8 @@ def main(argv=None):
     uids = {r: [e.uid for e in examples[r]] for r in ROLES}
     x = {r: torch.cat(parts[r], dim=1) for r in ROLES}
     name = "+".join(e.replace(":", "-") for e in a.encoder) + ("" if a.inputs == "both" else f"_{a.inputs}")
+    if a.per_site:
+        return per_site(a, store, name, infos, m["sites"], site_of, uids, x, labels, dev_labels)
     clf = classifier.fit_classifiers((uids["train"], x["train"], labels["train"]),
                                      (uids["calibration"], x["calibration"], labels["calibration"]), l2_grid=L2_GRID)
     pred = {r: classifier.predict(clf, uids[r], x[r]) for r in ("calibration", "development")}
@@ -247,6 +255,66 @@ def main(argv=None):
                        cutoffs={f: mod["cutoff"] for f, mod in clf["models"].items()},
                        calibration=pred["calibration"], development=pred["development"])
     local = os.path.join(out_dir, "predictions.json")                 # local, git-ignored
+    with open(local, "w") as f:
+        json.dump(predictions, f, indent=1)
+    if a.upload:
+        store.upload_files({f"classifier/{name}/predictions.json": local,
+                            f"classifier/{name}/report.json": os.path.join(out_dir, "report.json")},
+                           f"classifier {name}: predictions and report")
+        print(f"uploaded classifier/{name}/")
+    return report
+
+
+def per_site(a, store, name, infos, sites, site_of, uids, x, labels, dev_labels):
+    """Decision I36: each hospital fits its own heads (training studies) and cut-offs (calibration studies) and
+    names findings only for its own studies."""
+    import classify
+    from clinguard.data.dataset import HINT_WORDS
+    from clinguard.model import classifier
+    name = f"{name}_per_site"
+
+    def part(role, site):
+        idx = [i for i, u in enumerate(uids[role]) if site_of[u] == site]
+        return [uids[role][i] for i in idx], x[role][idx]
+
+    pred = {r: {} for r in ("calibration", "development")}
+    sites_report, cutoffs = {}, {}
+    for site in sites:
+        clf = dict(models={})
+        for finding in HINT_WORDS:
+            try:
+                c = classifier.fit_classifiers((*part("train", site), labels["train"]),
+                                               (*part("calibration", site), labels["calibration"]),
+                                               findings=(finding,), l2_grid=L2_GRID)
+            except ValueError as e:                  # one class at this hospital: never named here
+                print(f"  site {site}: {e}")
+                continue
+            clf["mean"], clf["std"] = c["mean"], c["std"]
+            clf["models"].update(c["models"])
+        for r in pred:
+            pred[r].update(classifier.predict(clf, *part(r, site)))
+        du, dx = part("development", site)
+        sites_report[site] = dict(name=f"{name}, site {site}", n={r: len(part(r, site)[0]) for r in ROLES},
+                                  findings=classifier.summary(clf, (du, dx, dev_labels)))
+        cutoffs[site] = {f: mod["cutoff"] for f, mod in clf["models"].items()}
+        classify.print_report(sites_report[site])
+    pred = {r: {u: pred[r][u] for u in uids[r]} for r in pred}           # the order of the studies
+    report = dict(name=name, encoders=infos, inputs=a.inputs, n={r: len(uids[r]) for r in ROLES},
+                  l2_grid=list(L2_GRID), sites=sites_report, findings={},
+                  label_level_check=label_check(pred["development"], dev_labels))
+    chk = report["label_level_check"]
+    for kind in ("predicted", "shuffled"):
+        g = chk[kind]["v2"]["vs_always_normal"]
+        print(f"{name} {kind}: named in {chk[kind]['studies_with_a_hint']} development studies | symmetric scoring "
+              f"{g['baseline_only_errors']} fixed / {g['model_only_errors']} broken vs always-normal, "
+              f"p = {g['p_one_sided']:.3g}")
+    out_dir = os.path.join(a.work_dir, "spotter", name)
+    os.makedirs(out_dir, exist_ok=True)
+    with open(os.path.join(out_dir, "report.json"), "w") as f:
+        json.dump(report, f, indent=1)
+    predictions = dict(name=name, encoders=infos, inputs=a.inputs, findings=list(HINT_WORDS), cutoffs=cutoffs,
+                       calibration=pred["calibration"], development=pred["development"])
+    local = os.path.join(out_dir, "predictions.json")
     with open(local, "w") as f:
         json.dump(predictions, f, indent=1)
     if a.upload:

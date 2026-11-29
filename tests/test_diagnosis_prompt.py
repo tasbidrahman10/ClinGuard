@@ -218,11 +218,14 @@ def test_classifier_and_prompted_run_end_to_end(tiny, iu_data, tmp_path, monkeyp
     from clinguard.utils.hashing import sha256_file
     other = {u: (["Cardiomegaly"] if k % 2 else []) for k, u in enumerate(pred["development"])}
     store.write_bytes("classifier/u/predictions.json", json.dumps(dict(pred, development=other)).encode(), "u")
+    third = {u: (["Pleural Effusion"] if k % 2 == 0 else []) for k, u in enumerate(other)}         # I36: extra pass
+    store.write_bytes("classifier/v/predictions.json", json.dumps(dict(pred, development=third)).encode(), "v")
     phi_path = os.path.join(store_dir, f"runs/{rid}/phi_final.safetensors")
     reuse = dict(cfg, method="reuse", engine=dict(cfg["engine"], total_steps_per_site=0),
                  init_phi=dict(run_id=rid, phi_sha256=sha256_file(phi_path)),
                  diagnosis_prompt=dict(cfg["diagnosis_prompt"], predictions="classifier/u/predictions.json",
-                                       oracle_labels=None, shuffled=True),
+                                       oracle_labels=None, shuffled=True,
+                                       extra_predictions={"local": "classifier/v/predictions.json"}),
                  limits=dict(cfg["limits"], dev=4))
     reuse_path = tmp_path / "reuse.yaml"
     reuse_path.write_text(yaml.safe_dump(reuse))
@@ -236,6 +239,9 @@ def test_classifier_and_prompted_run_end_to_end(tiny, iu_data, tmp_path, monkeyp
     assert [r["uid"] for r in shuf] == [r["uid"] for r in gen]
     assert [r["hint"] for r in shuf] == [gen[(i + 2) % 4]["hint"] for i in range(4)]   # rotated by half
     assert not store.exists(f"runs/{rid2}/generations_oracle/dev_A.jsonl")
+    loc = [json.loads(x) for x in store.read_bytes(f"runs/{rid2}/generations_local/dev_A.jsonl").decode().splitlines()]
+    assert [r["hint"] for r in loc] == [third[r["uid"]] for r in loc] and [r["uid"] for r in loc] == [r["uid"] for r in gen]
+    assert loc[0]["hint_source"]["path"] == "classifier/v/predictions.json"
     bad = dict(reuse, method="reuse_bad", init_phi=dict(run_id=rid, phi_sha256="0" * 64))
     bad_path = tmp_path / "bad.yaml"
     bad_path.write_text(yaml.safe_dump(bad))

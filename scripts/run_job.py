@@ -11,14 +11,16 @@ Rerunning the same command after a crash continues where the store left off.
 
 Diagnosis prompt (decision I32), config key `diagnosis_prompt`:
   {findings, train_labels, calib_labels, predictions, oracle_labels (optional), shuffled (optional),
-   wait_minutes (optional)}
+   extra_predictions (optional), wait_minutes (optional)}
 The training and calibration prompts name each study's TRUE findings (CheXbert labels of its own report);
 the development reports are written with the classifier's predictions (scripts/classify.py; waited for if
 another job is still making them) into generations/, and, with oracle_labels, once more with the true
 findings into generations_oracle/ (a diagnostic of whether the writer follows its prompt), and, with
 shuffled: true, with each study given the predictions of another study of the same site (the list rotated by
 half its length) into generations_shuffled/ (the sanity check of decision I35: the gain must come from the
-study's own X-ray).
+study's own X-ray). `extra_predictions: {name: path}` writes one more set of development reports per entry,
+into generations_<name>/, with another classifier's predictions in the same format (decision I36: each
+hospital's own spotter heads).
 
 `init_phi: {run_id, phi_sha256}` starts from a finished run's phi_final instead of zero (checked against its
 SHA-256); with total_steps_per_site: 0 the run only writes reports with that model (decision I35: the session-7
@@ -118,14 +120,17 @@ def wait_for(store, path, minutes):
 
 
 def dev_hints(dp, store, kind):
-    """({uid: hint tuple}, source record) for the development reports: kind "predictions" (the classifier)
-    or "oracle" (the true findings)."""
+    """({uid: hint tuple}, source record) for the development reports: kind "predictions" (the classifier),
+    "oracle" (the true findings) or "extra:<name>" (dp["extra_predictions"][name], another classifier)."""
     import hashlib
     from clinguard.model.classifier import true_hint
-    path = dp["predictions"] if kind == "predictions" else dp["oracle_labels"]
+    if kind.startswith("extra:"):
+        path = dp["extra_predictions"][kind[len("extra:"):]]
+    else:
+        path = dp["predictions"] if kind == "predictions" else dp["oracle_labels"]
     raw = store.read_bytes(path)
     data = json.loads(raw)
-    if kind == "predictions":
+    if kind != "oracle":
         if data["findings"] != list(dp["findings"]):
             raise SystemExit(f"{path} names {data['findings']}, the config {dp['findings']}")
         hints = {u: tuple(f) for u, f in data["development"].items()}
@@ -297,7 +302,8 @@ def main(argv=None):
             lease.pause()                       # hand the lease back: a rerun continues at once
             raise
         passes = ([("generations", "predictions")] + ([("generations_oracle", "oracle")] if dp.get("oracle_labels") else [])
-                  + ([("generations_shuffled", "shuffled")] if dp.get("shuffled") else []))
+                  + ([("generations_shuffled", "shuffled")] if dp.get("shuffled") else [])
+                  + [(f"generations_{n}", f"extra:{n}") for n in (dp.get("extra_predictions") or {})])
     for folder, kind in passes:
         hints = source = None
         for site in ev.get("dev_sites", []):
