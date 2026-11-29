@@ -104,8 +104,13 @@ def print_summary(summary):
     print(f"  worst site: {w['site']} proxy error {w['proxy_error_rate']:.3f} (always-normal worst {w['always_normal_worst']:.3f})")
     print(f"  vs always-normal, pooled, paired: model-only errors {v['model_only_errors']}, always-normal-only errors "
           f"{v['baseline_only_errors']}, one-sided exact McNemar p = {v['p_one_sided']:.3g}")
+    g, pm = s["g3_v2"], s["pooled"]
+    verdict = "PASS" if g["p_one_sided"] < 0.05 else "not passed"
+    print(f"  G3 (I35, symmetric scoring {summary['g3_proxy']}): error {pm['proxy_error_rate_v2']:.3f} vs always-normal "
+          f"{pm['always_normal_error_rate_v2']:.3f}; fixed {g['baseline_only_errors']} / broken {g['model_only_errors']}, "
+          f"one-sided exact McNemar p = {g['p_one_sided']:.3g} -> {verdict}")
     k = s["vs_constant_report"]
-    print(f"  vs constant report ({', '.join(summary['constant_report'])}), pooled, paired: model-only errors "
+    print(f"  (proxy_v1, for the record) vs constant report ({', '.join(summary['constant_report'])}), pooled, paired: model-only errors "
           f"{k['model_only_errors']}, constant-only errors {k['baseline_only_errors']}, p = {k['p_one_sided']:.3g}")
 
 

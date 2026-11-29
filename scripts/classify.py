@@ -158,6 +158,11 @@ def print_report(report):
                   f" | vs always-normal {a['baseline_only_errors']} fixed / {a['model_only_errors']} broken, "
                   f"p = {a['p_one_sided']:.3g} | vs constant {k['baseline_only_errors']} / {k['model_only_errors']}, "
                   f"p = {k['p_one_sided']:.3g}")
+            if "v2" in c:
+                g = c["v2"]["vs_always_normal"]
+                print(f"  {'':9s} G3 rule (symmetric scoring): error {c['v2']['error_rate']:.3f} vs always-normal "
+                      f"{c['v2']['always_normal_error_rate']:.3f} | {g['baseline_only_errors']} fixed / "
+                      f"{g['model_only_errors']} broken, p = {g['p_one_sided']:.3g}")
 
 
 if __name__ == "__main__":

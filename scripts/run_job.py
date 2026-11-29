@@ -10,11 +10,19 @@ renewing the lease after every round -> save phi_final -> generate on the develo
 Rerunning the same command after a crash continues where the store left off.
 
 Diagnosis prompt (decision I32), config key `diagnosis_prompt`:
-  {findings, train_labels, calib_labels, predictions, oracle_labels (optional), wait_minutes (optional)}
+  {findings, train_labels, calib_labels, predictions, oracle_labels (optional), shuffled (optional),
+   wait_minutes (optional)}
 The training and calibration prompts name each study's TRUE findings (CheXbert labels of its own report);
 the development reports are written with the classifier's predictions (scripts/classify.py; waited for if
 another job is still making them) into generations/, and, with oracle_labels, once more with the true
-findings into generations_oracle/ (a diagnostic of whether the writer follows its prompt).
+findings into generations_oracle/ (a diagnostic of whether the writer follows its prompt), and, with
+shuffled: true, with each study given the predictions of another study of the same site (the list rotated by
+half its length) into generations_shuffled/ (the sanity check of decision I35: the gain must come from the
+study's own X-ray).
+
+`init_phi: {run_id, phi_sha256}` starts from a finished run's phi_final instead of zero (checked against its
+SHA-256); with total_steps_per_site: 0 the run only writes reports with that model (decision I35: the session-7
+writers with another classifier's predictions, no retraining).
 
 Zero-shot is a config with total_steps_per_site: 0. Local-only training is a run with one site, eta_out 1
 and mu 0 (the outer step then returns the site's own parameters).
@@ -257,6 +265,15 @@ def main(argv=None):
         print(f"round {t} uploaded", flush=True)
 
     phi0 = params.get_phi(params.phi_params(model))
+    if cfg.get("init_phi"):                                  # a finished run's phi as the starting point (I35)
+        from safetensors.torch import load_file
+        ip = cfg["init_phi"]
+        start = load_file(fetch(store, f"runs/{ip['run_id']}/phi_final.safetensors", a.work_dir,
+                                os.path.join("init", ip["run_id"]), ip["phi_sha256"]))["phi"]
+        if start.shape != phi0.shape:
+            raise SystemExit(f"init_phi {ip['run_id']} has {start.numel()} entries, this model's phi {phi0.numel()}")
+        phi0 = start.to(phi0.dtype)
+        print(f"starting from the phi of {ip['run_id']}", flush=True)
     phi, _ = run(engine, sites, phi0, out_dir, manifest_hash=m["manifest_hash"], extra_config=extra,
                  stop_after_round=a.stop_after_round, on_round_end=upload)
     if engine.rounds == 0:                                   # zero-shot: record run.json once
@@ -279,7 +296,8 @@ def main(argv=None):
         except SystemExit:
             lease.pause()                       # hand the lease back: a rerun continues at once
             raise
-        passes = [("generations", "predictions")] + ([("generations_oracle", "oracle")] if dp.get("oracle_labels") else [])
+        passes = ([("generations", "predictions")] + ([("generations_oracle", "oracle")] if dp.get("oracle_labels") else [])
+                  + ([("generations_shuffled", "shuffled")] if dp.get("shuffled") else []))
     for folder, kind in passes:
         hints = source = None
         for site in ev.get("dev_sites", []):
@@ -289,8 +307,12 @@ def main(argv=None):
             dev = examples(site, "development", "dev")
             if kind:
                 if hints is None:
-                    hints, source = dev_hints(dp, store, kind)
+                    hints, source = dev_hints(dp, store, "predictions" if kind == "shuffled" else kind)
                 dev = with_hints(dev, hints, f"{site} development ({kind})")
+                if kind == "shuffled":                       # another study's predictions, same site
+                    from dataclasses import replace
+                    k = len(dev) // 2
+                    dev = [replace(e, hint=dev[(i + k) % len(dev)].hint) for i, e in enumerate(dev)]
             texts = generate_findings(model, processor, dev, batch_size=ev.get("gen_batch", 8),
                                       max_new_tokens=ev.get("max_new_tokens", 160))
             local = os.path.join(out_dir, folder, f"dev_{site}.jsonl")

@@ -126,9 +126,29 @@ def test_constant_report_baseline_and_label_level_check():
     assert chk["error_rate"] == 0.5 and chk["always_normal_error_rate"] == 0.5    # fixes 1, breaks 2, misses 4
     assert chk["vs_always_normal"] == dict(model_only_errors=1, baseline_only_errors=1, p_one_sided=0.75)
     s = metrics.summarize([dict(site="A", needs_prior=False, reference="x", generated="y", proxy_error=False,
-                                ref_labels=devices_only, hyp_labels=devices_only, radgraph=[0, 0, 0], rouge_l=0)], set())
+                                proxy_error_v2=False, ref_labels=devices_only, hyp_labels=devices_only,
+                                radgraph=[0, 0, 0], rouge_l=0)], set())
     assert s["constant_report"] == list(metrics.CONSTANT_REPORT_V1)
     assert s["subsets"]["all"]["vs_constant_report"]["baseline_only_errors"] == 0
+    assert s["g3_proxy"] == "proxy_v2" and s["subsets"]["all"]["pooled"]["always_normal_error_rate_v2"] == 0
+
+
+def test_symmetric_scoring_ignores_findings_reports_never_rule_out():
+    from clinguard.eval import metrics
+    from clinguard.eval.metrics import NEG, POS
+    v2 = metrics.PROXY_V2_FINDINGS
+    assert set(metrics.CONSTANT_REPORT_V1).isdisjoint(v2) and len(v2) == 10
+    devices_only = _labels(Support_Devices=POS)
+    assert not metrics.always_normal_error(devices_only, v2)                     # not scored: no credit to earn
+    assert not metrics.proxy_errors(_labels(Atelectasis=NEG), metrics.label_report(["Atelectasis"]), v2)
+    assert metrics.proxy_errors(_labels(Cardiomegaly=NEG), metrics.label_report(["Cardiomegaly"]), v2)
+    refs = {"1": _labels(Cardiomegaly=POS), "2": devices_only, "3": _labels(Atelectasis=POS)}
+    const = {u: list(metrics.CONSTANT_REPORT_V1) for u in refs}                  # the trick: name them for everyone
+    chk = metrics.label_level_check(const, refs)
+    assert chk["vs_always_normal"]["baseline_only_errors"] == 2                  # proxy_v1 rewards it
+    assert chk["v2"]["vs_always_normal"] == dict(model_only_errors=0, baseline_only_errors=0, p_one_sided=1.0)
+    real = metrics.label_level_check({"1": ["Cardiomegaly"], "2": [], "3": []}, refs)
+    assert real["v2"]["vs_always_normal"]["baseline_only_errors"] == 1          # seeing still counts
 
 
 # ------------------------------------------------------------------------------------------ end to end
@@ -193,3 +213,31 @@ def test_classifier_and_prompted_run_end_to_end(tiny, iu_data, tmp_path, monkeyp
         for r in rows:
             expected = pred["development"][r["uid"]] if folder == "generations" else list(true_hint(dev_labels[r["uid"]], findings))
             assert r["hint"] == expected and len(r["hint_source"]["sha256"]) == 64
+
+    # I35: reuse the trained writer (init_phi, no steps) with another classifier's predictions, plus the shuffled pass
+    from clinguard.utils.hashing import sha256_file
+    other = {u: (["Cardiomegaly"] if k % 2 else []) for k, u in enumerate(pred["development"])}
+    store.write_bytes("classifier/u/predictions.json", json.dumps(dict(pred, development=other)).encode(), "u")
+    phi_path = os.path.join(store_dir, f"runs/{rid}/phi_final.safetensors")
+    reuse = dict(cfg, method="reuse", engine=dict(cfg["engine"], total_steps_per_site=0),
+                 init_phi=dict(run_id=rid, phi_sha256=sha256_file(phi_path)),
+                 diagnosis_prompt=dict(cfg["diagnosis_prompt"], predictions="classifier/u/predictions.json",
+                                       oracle_labels=None, shuffled=True),
+                 limits=dict(cfg["limits"], dev=4))
+    reuse_path = tmp_path / "reuse.yaml"
+    reuse_path.write_text(yaml.safe_dump(reuse))
+    rid2 = rj.main(["--config", str(reuse_path), "--store-dir", store_dir, "--work-dir", str(tmp_path / "w2")])
+    from safetensors.torch import load_file
+    assert torch.equal(load_file(os.path.join(store_dir, f"runs/{rid2}/phi_final.safetensors"))["phi"],
+                       load_file(phi_path)["phi"])                                # the writer, unchanged
+    gen = [json.loads(x) for x in store.read_bytes(f"runs/{rid2}/generations/dev_A.jsonl").decode().splitlines()]
+    shuf = [json.loads(x) for x in store.read_bytes(f"runs/{rid2}/generations_shuffled/dev_A.jsonl").decode().splitlines()]
+    assert [r["hint"] for r in gen] == [other[r["uid"]] for r in gen]
+    assert [r["uid"] for r in shuf] == [r["uid"] for r in gen]
+    assert [r["hint"] for r in shuf] == [gen[(i + 2) % 4]["hint"] for i in range(4)]   # rotated by half
+    assert not store.exists(f"runs/{rid2}/generations_oracle/dev_A.jsonl")
+    bad = dict(reuse, method="reuse_bad", init_phi=dict(run_id=rid, phi_sha256="0" * 64))
+    bad_path = tmp_path / "bad.yaml"
+    bad_path.write_text(yaml.safe_dump(bad))
+    with pytest.raises(ValueError, match="checksum"):
+        rj.main(["--config", str(bad_path), "--store-dir", store_dir, "--work-dir", str(tmp_path / "w3")])

@@ -22,6 +22,13 @@ out, and reports rarely rule out atelectasis, pleural thickening or devices, so 
 nearly free: that report beats always-normal on the development studies (12 studies fixed, 1 broken,
 p = 0.002) without looking at a single image.
 
+Symmetric scoring, rule proxy_v2 (decision I35, the G3 criterion since 2026-11-29): proxy_v1 restricted to
+the findings that the CALIBRATION reports rule out at least once (PROXY_V2_FINDINGS). A finding that reports
+never rule out can only be rewarded, never penalized, under proxy_v1; proxy_v2 does not score it at all, for
+every model. Dropped: atelectasis, pleural other, support devices (0 rule-outs in 320 calibration reports;
+the next fewest, pneumonia, has 11). The best constant report under proxy_v2 is the always-normal report.
+proxy_v1 and the constant-report comparison are still reported.
+
 Every group is reported for three subsets (G1 decision): all reports, reports whose reference does not
 need a prior exam, and "novel reference" reports whose reference text never occurs in training.
 """
@@ -30,6 +37,7 @@ import re
 from collections import Counter
 
 PROXY_VERSION = "proxy_v1"
+PROXY_V2 = "proxy_v2"
 CHEXBERT_CLASSES = ["Enlarged Cardiomediastinum", "Cardiomegaly", "Lung Opacity", "Lung Lesion", "Edema",
                     "Consolidation", "Pneumonia", "Atelectasis", "Pneumothorax", "Pleural Effusion",
                     "Pleural Other", "Fracture", "Support Devices", "No Finding"]
@@ -40,14 +48,17 @@ _FINDINGS = [c for c in CHEXBERT_CLASSES if c != "No Finding"]
 # (CheXbert labels, labels/chexbert_calibration.json), fewest proxy_v1 errors, ties to the smaller set.
 # Calibration 0.322 vs always-normal 0.350; development 0.306 vs 0.341. Fixed on 2026-11-26.
 CONSTANT_REPORT_V1 = ("Atelectasis", "Pleural Other", "Support Devices")
+# proxy_v2: findings ruled out (CheXbert negative) in at least one of the 320 calibration reports. Fixed on 2026-11-29.
+PROXY_V2_FINDINGS = tuple(c for c in _FINDINGS if c not in ("Atelectasis", "Pleural Other", "Support Devices"))
 
 
 # ------------------------------------------------------------------------------------ per-report rules
 
-def proxy_errors(ref, hyp):
-    """[(class, kind)] of proxy_v1 errors for one report; empty list = no proxy error."""
+def proxy_errors(ref, hyp, findings=None):
+    """[(class, kind)] of proxy errors for one report; empty list = no proxy error. findings: the scored
+    findings (default all 13, proxy_v1; PROXY_V2_FINDINGS for proxy_v2)."""
     out = []
-    for c in _FINDINGS:
+    for c in findings or _FINDINGS:
         i = CHEXBERT_CLASSES.index(c)
         r, h = ref[i], hyp[i]
         said = h in (POS, UNC)
@@ -58,10 +69,10 @@ def proxy_errors(ref, hyp):
     return out
 
 
-def always_normal_error(ref):
-    """proxy_v1 error of a report that asserts no finding (the "always normal" baseline): an error exactly
-    when the reference has a positive finding (omitted or contradicted; a false finding is impossible)."""
-    return any(ref[CHEXBERT_CLASSES.index(c)] == POS for c in _FINDINGS)
+def always_normal_error(ref, findings=None):
+    """Proxy error of a report that asserts no finding (the "always normal" baseline): an error exactly
+    when the reference has a positive scored finding (omitted or contradicted; a false finding is impossible)."""
+    return any(ref[CHEXBERT_CLASSES.index(c)] == POS for c in findings or _FINDINGS)
 
 
 def label_report(findings):
@@ -84,10 +95,14 @@ def label_level_check(predicted, ref_labels):
     model = [bool(proxy_errors(ref_labels[u], label_report(predicted[u]))) for u in uids]
     normal = [always_normal_error(ref_labels[u]) for u in uids]
     const = [constant_report_error(ref_labels[u]) for u in uids]
+    model2 = [bool(proxy_errors(ref_labels[u], label_report(predicted[u]), PROXY_V2_FINDINGS)) for u in uids]
+    normal2 = [always_normal_error(ref_labels[u], PROXY_V2_FINDINGS) for u in uids]
     n = len(uids)
     return dict(n=n, error_rate=sum(model) / n, always_normal_error_rate=sum(normal) / n,
                 constant_report_error_rate=sum(const) / n, studies_with_a_hint=sum(bool(predicted[u]) for u in uids),
-                vs_always_normal=mcnemar_one_sided(model, normal), vs_constant_report=mcnemar_one_sided(model, const))
+                vs_always_normal=mcnemar_one_sided(model, normal), vs_constant_report=mcnemar_one_sided(model, const),
+                v2=dict(error_rate=sum(model2) / n, always_normal_error_rate=sum(normal2) / n,
+                        vs_always_normal=mcnemar_one_sided(model2, normal2)))
 
 
 def asserts_finding(labels):
@@ -181,6 +196,7 @@ def score_reports(rows, chexbert_label, radgraph_rewards):
         ref_l, hyp_l = chexbert_label(r["reference"]), chexbert_label(r["generated"])
         errs = proxy_errors(ref_l, hyp_l)
         out.append({**r, "ref_labels": ref_l, "hyp_labels": hyp_l, "proxy_error": bool(errs), "proxy_details": errs,
+                    "proxy_error_v2": bool(proxy_errors(ref_l, hyp_l, PROXY_V2_FINDINGS)),
                     "radgraph": list(rewards), "rouge_l": rouge_l(r["reference"], r["generated"])})
     return out
 
@@ -201,6 +217,8 @@ def group_metrics(scored):
         proxy_errors=sum(s["proxy_error"] for s in scored),
         always_normal_error_rate=sum(always_normal_error(r) for r in refs) / n,
         constant_report_error_rate=sum(constant_report_error(r) for r in refs) / n,
+        proxy_error_rate_v2=sum(s["proxy_error_v2"] for s in scored) / n,
+        always_normal_error_rate_v2=sum(always_normal_error(r, PROXY_V2_FINDINGS) for r in refs) / n,
         share_asserting_a_finding=sum(asserts_finding(h) for h in hyps) / n,
         finding_recall=recalled / len(positives) if positives else None,
         distinct_text_share=len(texts) / n,
@@ -236,8 +254,11 @@ def summarize(scored, training_texts):
                          vs_always_normal=mcnemar_one_sided([s["proxy_error"] for s in rows],
                                                             [always_normal_error(s["ref_labels"]) for s in rows]),
                          vs_constant_report=mcnemar_one_sided([s["proxy_error"] for s in rows],
-                                                              [constant_report_error(s["ref_labels"]) for s in rows]))
-    return dict(proxy_version=PROXY_VERSION, constant_report=list(CONSTANT_REPORT_V1), subsets=out)
+                                                              [constant_report_error(s["ref_labels"]) for s in rows]),
+                         g3_v2=mcnemar_one_sided([s["proxy_error_v2"] for s in rows],
+                                                 [always_normal_error(s["ref_labels"], PROXY_V2_FINDINGS) for s in rows]))
+    return dict(proxy_version=PROXY_VERSION, g3_proxy=PROXY_V2, proxy_v2_findings=list(PROXY_V2_FINDINGS),
+                constant_report=list(CONSTANT_REPORT_V1), subsets=out)
 
 
 # ------------------------------------------------------------------------------------------- labellers

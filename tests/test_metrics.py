@@ -98,6 +98,7 @@ def test_always_normal_baseline_and_collapse_indicators():
     assert allsub["worst_site"]["always_normal_worst"] == 1.0                # site A: both references positive
     # model errors [F, T, F, F, T] vs always-normal [T, T, F, F, F]: one each way -> p = P(X <= 1 | 2) = 3/4
     assert allsub["vs_always_normal"] == dict(model_only_errors=1, baseline_only_errors=1, p_one_sided=0.75)
+    assert allsub["g3_v2"] == allsub["vs_always_normal"]                     # effusion is scored by proxy_v2 too
 
 
 def test_mcnemar_one_sided():
