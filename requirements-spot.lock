@@ -1,0 +1,64 @@
+# Spotter environment (CPU): torchxrayvision chest X-ray models for scripts/spotter_check.py (decisions I34, I36).
+# Separate from the training stack (it needs transformers 5.24 for RAD-DINO and torchxrayvision's own pins).
+# Frozen from the laptop's .venv-spot on 2026-12-03 (Python 3.11):
+#   uv venv --python 3.11 .venv-spot
+#   uv pip install --index-strategy unsafe-best-match --python .venv-spot/Scripts/python.exe -r requirements-spot.lock
+#   uv pip install --python .venv-spot/Scripts/python.exe --no-deps -e .
+# Model weights download on first use into ~/.torchxrayvision (set PYTHONIOENCODING=utf-8 on Windows: the
+# download progress bar crashes a cp1252 console). --index-strategy: some packages (certifi, ...) also exist,
+# at older versions, on the PyTorch CPU index; uv would otherwise refuse the newer PyPI versions pinned here.
+--extra-index-url https://download.pytorch.org/whl/cpu
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+click==8.5.1
+colorama==0.4.6
+filelock==4.2.4
+fsspec==2026.9.0
+h11==0.16.0
+hf-xet==1.8.0
+httpcore2==2.16.2
+httpx2==2.16.2
+huggingface-hub==2.5.0
+idna==3.20
+imageio==2.38.2
+jinja2==3.1.6
+lazy-loader==0.6
+markdown-it-py==4.3.0
+markupsafe==3.0.3
+mdurl==0.1.2
+mpmath==1.3.0
+networkx==3.6.1
+numpy==2.4.6
+packaging==26.4
+pandas==3.1.1
+pillow==13.0.0
+pydantic==2.14.4
+pydantic-core==2.50.5
+pygments==2.21.0
+python-dateutil==4.0.0
+pyyaml==6.0.4
+regex==2026.11.25
+requests==2.34.2
+rich==15.0.0
+safetensors==0.8.0
+scikit-image==0.26.0
+scipy==1.17.1
+setuptools==78.1.0
+shellingham==1.5.4
+sympy==1.14.0
+tifffile==2026.3.3
+tokenizers==0.23.3
+torch==2.15.0+cpu
+torchvision==0.29.2+cpu
+torchxrayvision==1.5.7
+tqdm==4.70.1
+transformers==5.24.1
+truststore==0.10.5
+typer==0.29.3
+typing-extensions==4.16.0
+typing-inspection==0.4.5
+tzdata==2026.6
+urllib3==2.8.0

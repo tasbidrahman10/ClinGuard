@@ -24,7 +24,7 @@ safety, diagnostic validity or privacy guarantees. "ClinGuard" is a working labe
 | `src/clinguard/engine/` | DiLoCo round loop, outer step, weighting, checkpoints, cost accounting |
 | `tests/` | Unit tests, including the manual's Appendix A tests |
 
-## Status (2026-11-26)
+## Status (2026-11-30)
 
 | Phase | State |
 |---|---|
@@ -57,6 +57,27 @@ Scoring generated reports (CheXbert, RadGraph, the worst-site proxy) runs in a s
 because the metric packages need transformers 4.x: see `requirements-eval.lock` and `scripts/evaluate.py`.
 
 The tests need no data and no GPU. They run from the repository root.
+
+### Moving to another machine
+
+The project lives in three places, and only the first two travel by themselves:
+
+- **This repository**: code, configs, notebooks, the decision log and the run log (`git clone`, then `git pull`).
+- **The private Hugging Face store** `tasbid66/clinguard-runs`: labels, checkpoints, generated reports, classifier
+  predictions. Run `hf auth login` once per machine (paste the token at the prompt; never write it into a file).
+- **The machine itself**: the IU X-ray download (`data/`), the environments and the caches (`runs_work/`,
+  `runs_eval/`). Environments are rebuilt from the lock files, never copied (they hold absolute paths and compiled
+  binaries). The data is downloaded again from Kaggle `raddar/chest-xrays-indiana-university` into
+  `data/raw/iu_xray/` and checked with `prepare_data.py --check`. The caches can be rebuilt by the scripts that
+  made them; copying them privately saves CPU hours (the spotter features in `runs_work/spotter/`).
+
+Three environments, each built as in its lock file's header (Python 3.11, uv):
+
+| Environment | Lock files | Used for |
+|---|---|---|
+| `.venv` | `requirements-dev.lock` + `requirements-model.lock` | tests, `run_job.py`, `classify.py` |
+| `.venv-eval` | `requirements-eval.lock` | `evaluate.py`, `label_reports.py` (CheXbert, RadGraph) |
+| `.venv-spot` | `requirements-spot.lock` | `spotter_check.py` (torchxrayvision) |
 
 ## Rebuilding the data manifests
 
