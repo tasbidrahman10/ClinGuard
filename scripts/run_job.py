@@ -20,7 +20,8 @@ shuffled: true, with each study given the predictions of another study of the sa
 half its length) into generations_shuffled/ (the sanity check of decision I35: the gain must come from the
 study's own X-ray). `extra_predictions: {name: path}` writes one more set of development reports per entry,
 into generations_<name>/, with another classifier's predictions in the same format (decision I36: each
-hospital's own spotter heads).
+hospital's own spotter heads). Optional `predictions_sha256` / `oracle_sha256` pin those files: a run refuses
+to write reports from any other version (decision I38: one frozen spotter checkpoint for all of Phase 4).
 
 `init_phi: {run_id, phi_sha256}` starts from a finished run's phi_final instead of zero (checked against its
 SHA-256); with total_steps_per_site: 0 the run only writes reports with that model (decision I35: the session-7
@@ -129,6 +130,9 @@ def dev_hints(dp, store, kind):
     else:
         path = dp["predictions"] if kind == "predictions" else dp["oracle_labels"]
     raw = store.read_bytes(path)
+    pinned = dp.get("predictions_sha256" if kind == "predictions" else "oracle_sha256" if kind == "oracle" else None)
+    if pinned and hashlib.sha256(raw).hexdigest() != pinned:     # frozen spotter / labels (decision I38)
+        raise SystemExit(f"{path}: SHA-256 {hashlib.sha256(raw).hexdigest()[:12]}... is not the pinned {pinned[:12]}...")
     data = json.loads(raw)
     if kind != "oracle":
         if data["findings"] != list(dp["findings"]):

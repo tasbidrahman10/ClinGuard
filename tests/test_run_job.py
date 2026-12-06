@@ -140,3 +140,20 @@ def test_run_job_refuses_to_resume_on_different_code(tmp_path, tiny, iu_data, mo
     store.write_bytes(f"runs/{rid}/run.json", json.dumps(meta).encode(), "tamper")
     with pytest.raises(SystemExit, match="refusing to resume"):
         rj.main(["--config", cfg, "--store-dir", store_dir, "--work-dir", str(tmp_path / "w4")])
+
+
+def test_pinned_spotter_predictions_are_enforced(tmp_path):
+    """Decision I38: with predictions_sha256 in the config, a run writes reports only from that exact file."""
+    import hashlib
+    rj = _run_job()
+    store = LocalStore(str(tmp_path / "store"))
+    preds = json.dumps(dict(findings=["Cardiomegaly"], development={"u1": ["Cardiomegaly"], "u2": []})).encode()
+    store.write_bytes("classifier/x/predictions.json", preds, "predictions")
+    dp = dict(findings=["Cardiomegaly"], predictions="classifier/x/predictions.json",
+              predictions_sha256=hashlib.sha256(preds).hexdigest())
+    hints, source = rj.dev_hints(dp, store, "predictions")
+    assert hints == {"u1": ("Cardiomegaly",), "u2": ()} and source["sha256"] == dp["predictions_sha256"]
+    store.write_bytes("classifier/x/predictions.json", preds.replace(b'"u2": []', b'"u2": ["Cardiomegaly"]'), "changed")
+    with pytest.raises(SystemExit, match="not the pinned"):
+        rj.dev_hints(dp, store, "predictions")
+    assert rj.dev_hints({k: v for k, v in dp.items() if k != "predictions_sha256"}, store, "predictions")[0]["u2"]

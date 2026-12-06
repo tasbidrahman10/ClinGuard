@@ -22,6 +22,10 @@ training (cut-off still on calibration). --combine concatenates the cached featu
 --per-site (decision I36) fits the logistic regressions and cut-offs of each hospital on its own training and
 calibration studies only and names findings for that hospital's own studies (name suffix _per_site); a
 finding with a single class among a hospital's training studies is never named there.
+--federated (decision I38) fits ONE shared set of heads by the federated protocol of
+classifier.fit_classifiers_federated (each hospital computes only on its own studies and shares sums), checks
+it against the pooled fit (simulation only), and also writes the heads themselves (name suffix _fed;
+heads.safetensors: the standardization and each finding's weights; the cut-offs are in predictions.json).
 """
 import argparse
 import json
@@ -190,6 +194,7 @@ def main(argv=None):
     p.add_argument("--direct", action="store_true", help="also the torchxrayvision outputs as scores, no training")
     p.add_argument("--upload", action="store_true", help="write classifier/<name>/ to the store")
     p.add_argument("--per-site", action="store_true", help="each hospital's own heads for its own studies (I36)")
+    p.add_argument("--federated", action="store_true", help="one shared set of heads, fitted federatedly (I38)")
     p.add_argument("--partition", default="skew_v1")
     p.add_argument("--batch", type=int, default=32)
     p.add_argument("--work-dir", default="runs_work")
@@ -229,6 +234,8 @@ def main(argv=None):
     name = "+".join(e.replace(":", "-") for e in a.encoder) + ("" if a.inputs == "both" else f"_{a.inputs}")
     if a.per_site:
         return per_site(a, store, name, infos, m["sites"], site_of, uids, x, labels, dev_labels)
+    if a.federated:
+        return federated(a, store, name, infos, m["sites"], site_of, uids, x, labels, dev_labels)
     clf = classifier.fit_classifiers((uids["train"], x["train"], labels["train"]),
                                      (uids["calibration"], x["calibration"], labels["calibration"]), l2_grid=L2_GRID)
     pred = {r: classifier.predict(clf, uids[r], x[r]) for r in ("calibration", "development")}
@@ -321,6 +328,74 @@ def per_site(a, store, name, infos, sites, site_of, uids, x, labels, dev_labels)
         store.upload_files({f"classifier/{name}/predictions.json": local,
                             f"classifier/{name}/report.json": os.path.join(out_dir, "report.json")},
                            f"classifier {name}: predictions and report")
+        print(f"uploaded classifier/{name}/")
+    return report
+
+
+def federated(a, store, name, infos, sites, site_of, uids, x, labels, dev_labels):
+    """Decision I38: one shared set of heads by the federated fit; the pooled fit is computed only to check that
+    the two agree. Writes predictions.json (with the cut-offs and the heads' SHA-256), report.json and
+    heads.safetensors."""
+    import classify
+    import torch
+    from safetensors.torch import save_file
+    from clinguard.model import classifier
+    from clinguard.utils.hashing import sha256_file
+    name = f"{name}_fed"
+
+    def part(role, site):
+        idx = [i for i, u in enumerate(uids[role]) if site_of[u] == site]
+        return [uids[role][i] for i in idx], x[role][idx]
+
+    lab = {"train": labels["train"], "calibration": labels["calibration"]}
+    split = {r: {s: (*part(r, s), lab[r]) for s in sites} for r in lab}
+    fed = classifier.fit_classifiers_federated(split["train"], split["calibration"], l2_grid=L2_GRID)
+    pooled = classifier.fit_classifiers((uids["train"], x["train"], labels["train"]),
+                                        (uids["calibration"], x["calibration"], labels["calibration"]),
+                                        l2_grid=L2_GRID)
+    pred = {r: classifier.predict(fed, uids[r], x[r]) for r in ROLES}
+    pooled_pred = {r: classifier.predict(pooled, uids[r], x[r]) for r in ROLES}
+    fm, pm = fed["models"], pooled["models"]
+    same_cutoffs = all((fm[f]["cutoff"] is None) == (pm[f]["cutoff"] is None)
+                       and (fm[f]["cutoff"] is None or abs(fm[f]["cutoff"] - pm[f]["cutoff"]) < 1e-6) for f in fm)
+    equivalence = dict(
+        max_abs_weight_diff=max(float((fm[f]["w"] - pm[f]["w"]).abs().max()) for f in fm),
+        max_abs_bias_diff=max(abs(float(fm[f]["b"] - pm[f]["b"])) for f in fm),
+        max_abs_cutoff_diff=max((abs(fm[f]["cutoff"] - pm[f]["cutoff"]) for f in fm
+                                 if fm[f]["cutoff"] is not None and pm[f]["cutoff"] is not None), default=0.0),
+        same_l2=all(fm[f]["l2"] == pm[f]["l2"] for f in fm), same_cutoffs_named=same_cutoffs,
+        same_predictions={r: pred[r] == pooled_pred[r] for r in ROLES},
+        max_abs_std_diff=float((fed["std"] - (x["train"].double().std(0) + 1e-6)).abs().max()))
+    print("federated vs pooled fit:", json.dumps(equivalence))
+
+    out_dir = os.path.join(a.work_dir, "spotter", name)
+    os.makedirs(out_dir, exist_ok=True)
+    heads = os.path.join(out_dir, "heads.safetensors")
+    tensors = {"mean": fed["mean"], "std": fed["std"]}
+    for f, mod in fm.items():
+        tensors[f"w/{f}"], tensors[f"b/{f}"] = mod["w"], mod["b"].reshape(1)
+    save_file({k: v.contiguous() for k, v in tensors.items()}, heads)          # no metadata: byte-stable
+    report = dict(name=name, encoders=infos, inputs=a.inputs, n={r: len(uids[r]) for r in ROLES},
+                  n_features=x["train"].shape[1], l2_grid=list(L2_GRID), sites=list(sites),
+                  protocol="federated fit, decision I38 (clinguard.model.classifier.fit_classifiers_federated)",
+                  equivalence_with_pooled_fit=equivalence,
+                  findings=classifier.summary(fed, (uids["development"], x["development"], dev_labels)),
+                  label_level_check=label_check(pred["development"], dev_labels))
+    classify.print_report(report)
+    with open(os.path.join(out_dir, "report.json"), "w") as f:
+        json.dump(report, f, indent=1)
+    predictions = dict(name=name, encoders=infos, inputs=a.inputs, findings=list(fm),
+                       cutoffs={f: mod["cutoff"] for f, mod in fm.items()}, heads_sha256=sha256_file(heads),
+                       calibration=pred["calibration"], development=pred["development"])
+    local = os.path.join(out_dir, "predictions.json")
+    with open(local, "w") as f:
+        json.dump(predictions, f, indent=1)
+    print(f"predictions.json SHA-256 {sha256_file(local)}; heads.safetensors SHA-256 {predictions['heads_sha256']}")
+    if a.upload:
+        store.upload_files({f"classifier/{name}/predictions.json": local,
+                            f"classifier/{name}/report.json": os.path.join(out_dir, "report.json"),
+                            f"classifier/{name}/heads.safetensors": heads},
+                           f"classifier {name}: federated heads (I38), predictions and report")
         print(f"uploaded classifier/{name}/")
     return report
 

@@ -152,6 +152,123 @@ def fit_classifiers(train, calib, findings=tuple(HINT_WORDS), l2_grid=L2_GRID):
     return dict(mean=mean, std=std, models=models)
 
 
+# ---- Federated fit (decision I38): the same heads, computed without pooling any hospital's studies ----------
+# Each _site_* function sees one hospital's rows only; the coordinator combines what they return. What a
+# hospital shares: (1) the count, mean and sum of squared deviations of its training features; (2) at every
+# optimizer step, its summed log loss and gradient at the shared weights; (3) its summed calibration log loss
+# for each L2 value; (4) its calibration score values (no labels) as candidate cut-offs, then its correct and
+# wrong flag counts at every candidate. Nothing else leaves a hospital.
+
+def _site_moments(x):
+    """One hospital's share of the standardization: (n, mean, sum of squared deviations) of its features."""
+    x = x.double()
+    mean = x.mean(0)
+    return len(x), mean, ((x - mean) ** 2).sum(0)
+
+
+def combine_moments(parts):
+    """Training mean and sample spread (+1e-6, as in fit_classifiers) from per-hospital _site_moments
+    (Chan et al.'s pairwise update)."""
+    n, mean, m2 = 0, None, None
+    for nb, mb, m2b in parts:
+        if n == 0:
+            n, mean, m2 = nb, mb.clone(), m2b.clone()
+            continue
+        delta, total = mb - mean, n + nb
+        mean = mean + delta * (nb / total)
+        m2 = m2 + m2b + delta ** 2 * (n * nb / total)
+        n = total
+    return mean, (m2 / (n - 1)).sqrt() + 1e-6
+
+
+def _site_loss_grad(z, y, w, b):
+    """One hospital's share of an optimizer step: summed log loss of its own rows at (w, b), and its gradient."""
+    w_, b_ = w.detach().requires_grad_(True), b.detach().requires_grad_(True)
+    loss = F.binary_cross_entropy_with_logits(z @ w_ + b_, y, reduction="sum")
+    gw, gb = torch.autograd.grad(loss, (w_, b_))
+    return loss.detach(), gw, gb
+
+
+def fit_logistic_federated(parts, l2, max_iter=500):
+    """fit_logistic's objective, start and optimizer, with the data split by hospital: parts = [(z, y)] per
+    hospital (standardized with the shared statistics). Each step only summed losses and gradients are combined."""
+    n = sum(len(y) for _, y in parts)
+    d = parts[0][0].shape[1]
+    w = torch.zeros(d, dtype=torch.float64, requires_grad=True)
+    prior = (sum(y.sum() for _, y in parts) / n).clamp(1e-6, 1 - 1e-6)
+    b = torch.log(prior / (1 - prior)).clone().requires_grad_(True)
+    opt = torch.optim.LBFGS([w, b], lr=1.0, max_iter=max_iter, tolerance_grad=1e-9, tolerance_change=1e-12,
+                            history_size=20, line_search_fn="strong_wolfe")
+
+    def closure():
+        total, gw, gb = 0.0, torch.zeros_like(w), torch.zeros_like(b)
+        for z, y in parts:                                      # each hospital, on its own rows
+            loss, a, c = _site_loss_grad(z, y, w, b)
+            total, gw, gb = total + loss, gw + a, gb + c
+        with torch.no_grad():
+            w.grad = gw / n + l2 * w
+            b.grad = gb / n
+            return total / n + 0.5 * l2 * (w @ w)
+    opt.step(closure)
+    return w.detach(), b.detach()
+
+
+def _site_flag_counts(scores, y, candidates):
+    """One hospital's (correct, wrong) flag counts at score >= c for every candidate cut-off c."""
+    s = torch.tensor(scores, dtype=torch.float64)[None, :]
+    t = torch.tensor(y, dtype=torch.bool)[None, :]
+    flagged = s >= torch.tensor(candidates, dtype=torch.float64)[:, None]
+    return (flagged & t).sum(1), (flagged & ~t).sum(1)
+
+
+def choose_cutoff_federated(parts):
+    """choose_cutoff with the calibration studies split by hospital: parts = [(scores, y)] per hospital. The
+    candidates are all hospitals' distinct score values; the summed counts give the same choice and tie-break."""
+    cands = sorted({float(v) for s, _ in parts for v in s}, reverse=True)
+    correct = wrong = torch.zeros(len(cands), dtype=torch.long)
+    for s, y in parts:
+        k, w = _site_flag_counts(s, y, cands)
+        correct, wrong = correct + k, wrong + w
+    best = dict(cutoff=None, net=0, correct=0, wrong=0)
+    for c, k, w in zip(cands, correct.tolist(), wrong.tolist()):  # descending: ties keep the higher cut-off
+        if k - w > best["net"]:
+            best = dict(cutoff=c, net=k - w, correct=k, wrong=w)
+    return best
+
+
+def fit_classifiers_federated(train, calib, findings=tuple(HINT_WORDS), l2_grid=L2_GRID):
+    """fit_classifiers with every step federated: train / calib = {site: (uids, features, {uid: labels})}.
+    Returns the same structure, so scores / predict / summary apply unchanged."""
+    mean, std = combine_moments([_site_moments(x) for _, x, _ in train.values()])
+
+    def split(parts, finding):
+        out = []
+        for uids, x, labels in parts.values():
+            idx, y = _rows(uids, x, labels, finding)
+            out.append(((x.double()[idx] - mean) / std, y))
+        return out
+    models = {}
+    for finding in findings:
+        tr, ca = split(train, finding), split(calib, finding)
+        pos, n = sum(int(y.sum()) for _, y in tr), sum(len(y) for _, y in tr)
+        if pos == 0 or pos == n:
+            raise ValueError(f"{finding}: the training studies have only one class")
+        n_cal = sum(len(y) for _, y in ca)
+        fits = []
+        for l2 in l2_grid:
+            w, b = fit_logistic_federated(tr, l2)
+            loss = sum(F.binary_cross_entropy_with_logits(z @ w + b, y, reduction="sum").item() for z, y in ca) / n_cal
+            fits.append((loss, l2, w, b))
+        loss, l2, w, b = min(fits, key=lambda f: (f[0], -f[1]))      # ties: the stronger penalty
+        site_scores = [((z @ w + b).tolist(), y.tolist()) for z, y in ca]
+        all_scores = [v for s, _ in site_scores for v in s]           # for the record only (calibration AUROC)
+        all_y = [v for _, y in site_scores for v in y]
+        models[finding] = dict(w=w, b=b, l2=l2, calib_log_loss=loss, **choose_cutoff_federated(site_scores),
+                               train_positive=pos, train_n=n, calib_positive=int(sum(all_y)), calib_n=n_cal,
+                               calib_auroc=auroc(all_scores, all_y))
+    return dict(mean=mean, std=std, models=models)
+
+
 def scores(clf, x):
     """{finding: [score per row of x]} (log-odds)."""
     z = (x.double() - clf["mean"]) / clf["std"]

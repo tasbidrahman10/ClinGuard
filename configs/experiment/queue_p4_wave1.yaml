@@ -1,0 +1,20 @@
+# Phase 4, wave 1 (DECISIONS I39, I40): 14 runs, seed 11. Every account runs notebooks/kaggle_phase4.ipynb; each GPU
+# takes the next job that is free for its account (scripts/run_queue.py; leases stop two sessions from training the
+# same run). hours: expected T4-hours (session 9: 4.0 s per step, ~5.7 min per set of 320 reports), used only to
+# avoid starting a job that cannot finish inside the Kaggle session.
+# After wave 1 is scored, the chosen eta_out and inner lr go into wave 2 (uniform DiLoCo and the RQ1 H sweep).
+jobs:
+  - {config: configs/experiment/p4_local_C_lr2e4.yaml, hours: 1.4, handover: {first: tasbid001, stop_after_round: 4}}
+  - {config: configs/experiment/p4_local_C_lr2e4_twin.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_diloco_q_eta07.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_fedavg_lr2e4.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_diloco_q_eta05.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_fedavg_lr1e4.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_diloco_q_eta10.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_fedavg_lr5e4.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_local_A_lr1e4.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_local_B_lr1e4.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_local_C_lr1e4.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_local_A_lr5e4.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_local_B_lr5e4.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_local_C_lr5e4.yaml, hours: 1.4}

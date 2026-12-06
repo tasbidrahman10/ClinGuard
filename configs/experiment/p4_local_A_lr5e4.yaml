@@ -1,0 +1,21 @@
+# Phase 4, wave 1 (DECISIONS I37-I40; seed 11, preliminary). The I36 model: Qwen2.5-VL-3B writer, LoRA B on q/k/v/o,
+# true findings in the training prompts; development reports with the frozen federated spotter (I38, pinned by
+# SHA-256 -> generations/, secondary measure) and with the reference-derived findings (generations_oracle/, the
+# primary measure I37). 1,000 local optimizer steps per site.
+# Local-only, site A, inner lr 5.0e-4 (local-only lr grid, I39).
+method: p4_local_A_lr5e4
+sites: [A]
+partition: skew_v1
+seed: 11
+model: {pixels: 200704, micro_batch: 4, grad_accum: 1, lr: 5.0e-4, warmup_steps: 50, quant: nf4, kbit_prepare: false,
+        vision_fp16: true}
+engine: {H: 100, total_steps_per_site: 1000, eta_out: 1.0, mu: 0.0, weighting: uniform}
+lora: {a_file: shared/lora_A_r16_seed2026.safetensors, a_sha256: 9d927008b45ce51c3fc190f4dca23059290a9b2beaac43d16dccd9c2e0dbef56}
+diagnosis_prompt: {findings: [Enlarged Cardiomediastinum, Cardiomegaly, Lung Opacity, Lung Lesion, Atelectasis,
+                             Pleural Effusion, Fracture, Support Devices],
+                   train_labels: labels/chexbert_train.json, calib_labels: labels/chexbert_calibration.json,
+                   predictions: classifier/xrv-pc_fed/predictions.json,
+                   predictions_sha256: 6c5fc774234d94b729d064869b7bb2ef5072bf775bb03eaf8096594e28a09686,
+                   oracle_labels: diagnostics/dev_ref_labels_chexbert.json,
+                   oracle_sha256: f9a1e644fafd386a90a965e6c002cd753a2974a71900ba3b1979d01bc25a89e4}
+eval: {dev_sites: [A, B, C], gen_batch: 8, max_new_tokens: 160}

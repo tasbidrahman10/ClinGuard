@@ -13,6 +13,8 @@ Plan date: 2026-11-10, **revised 2026-11-20 (v1.1)**. Source protocol: "ClinGuar
 
 **Revision 2026-11-22 (G3).** The G3 learning criterion now compares against a model that always writes a normal report, not only against zero-shot (I27, `docs/DECISIONS.md`); the LoRA target set became a run setting so a wider set can be tested (I28).
 
+**Revision 2026-12-07 (Phase 4).** CSE499A target: Phase 4, G4 and RQ1; ClinGuard itself in CSE499B (DECISIONS Q7). Phase 4 primary measure: the worst-site error of the writer given reference-derived findings (I37, deviation P6); one frozen, federatedly fitted spotter for every run (I38); run list, tuning and the measured compute budget in Section 11 (I39).
+
 **This plan supersedes the earlier PoolTrain / BatchNorm direction** (old `CLAUDE.md`). Only the engineering lessons carry over: a tested Nesterov outer step, per-worker optimizer state, exact checkpoint/resume, pre-registered criteria, and honest reporting.
 
 ---
@@ -395,6 +397,26 @@ Primary configuration: `skew_v1`, K = 3, H = 100, T = 10, effective batch 4, see
 | S6 Tier 2 ablations | about 10–15, seed 11 | Ablation table |
 
 With the **estimate** of 4–6 T4-hours per run, the total is roughly 250–400 T4-hours. The team's three Kaggle accounts, with two T4s each, give up to about 180 T4-hours per week. Runs are distributed across the accounts through `grid.yaml` (Section 4.1), and a week's work is planned so that each account's quota is used without two accounts needing the same run. **At G3, replace the estimate with measured time and cut Tier 2 first if the total exceeds the available weeks.** Equal tuning budget per method is mandatory (manual §9.1).
+
+**Measured at G3 (updated 2026-12-07, DECISIONS I39).** Kaggle session 9, one run per T4, two runs in parallel per
+session: **4.0 s per optimizer step** (448 × 448 px, micro-batch 4), about **5.7 minutes per set of 320 development
+reports**. A 3-site run (3 × 1,000 steps, two report sets) takes **3.6 T4-hours**; a single-site run 1.3. The estimate
+of 4–6 T4-hours per run above is replaced by these values.
+
+Phase 4 budget for CSE499A (seed 11; Tier 2 limited to the H sweep and the IID partition):
+
+| Runs | Number | T4-hours |
+|---|---|---|
+| Local-only, inner lr ∈ {1e-4, 2e-4, 5e-4} at each site (A and B at 2e-4 reused from session 9) | 7 | 9.1 |
+| FedAvg, inner lr ∈ {1e-4, 2e-4, 5e-4} | 3 | 10.8 |
+| Fixed-q DiLoCo, η_out ∈ {0.5, 0.7, 1.0} | 3 | 10.8 |
+| Uniform DiLoCo, chosen η_out (wave 2) | 1 | 3.6 |
+| RQ1: H ∈ {25, 250} on `skew_v1`; H ∈ {25, 100, 250} on `iid_v1` (wave 2) | 5 | 18.0 |
+| Handover twin (uninterrupted copy of local-only C at 2e-4, I40) | 1 | 1.3 |
+| **Total** | **20** | **≈ 54** |
+
+About 27 hours of two-GPU Kaggle sessions: wave 1 (the first 14 runs) ≈ 32 T4-hours, wave 2 ≈ 22. Stages S4–S6 (ClinGuard tuning, the three-seed main table, other Tier 2 ablations)
+move to CSE499B (DECISIONS Q7).
 
 ---
 
