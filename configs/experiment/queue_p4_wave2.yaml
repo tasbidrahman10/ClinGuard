@@ -1,0 +1,12 @@
+# Phase 4, wave 2 (DECISIONS I39, I41): 6 runs, seed 11, fixed-q eta_out 0.7 chosen in wave 1. Run by
+# notebooks/kaggle_phase4.ipynb on every account (scripts/run_waves.py: wave-1 leftovers at tag phase4-wave1 first,
+# then this queue at tag phase4-wave2). RQ1 sweep first (H 25 and 250 on skew_v1; H 100 on skew_v1 is the wave-1
+# run), then the iid_v1 control, then uniform DiLoCo (the first run to cut if time runs short, I39).
+# hours: expected T4-hours, used only to avoid starting a job that cannot finish inside the session.
+jobs:
+  - {config: configs/experiment/p4_diloco_q_eta07_H25.yaml, hours: 3.8}
+  - {config: configs/experiment/p4_diloco_q_eta07_H250.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_diloco_q_eta07_iid_H25.yaml, hours: 3.8}
+  - {config: configs/experiment/p4_diloco_q_eta07_iid_H100.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_diloco_q_eta07_iid_H250.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_diloco_u_eta07.yaml, hours: 3.7}

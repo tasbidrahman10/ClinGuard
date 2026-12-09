@@ -101,6 +101,24 @@ def test_always_normal_baseline_and_collapse_indicators():
     assert allsub["g3_v2"] == allsub["vs_always_normal"]                     # effusion is scored by proxy_v2 too
 
 
+def test_fidelity_and_worst_site_v2():
+    chexbert, radgraph = _fake_scorers()
+    rows = _rows()
+    # prompt lists: study 1 named effusion (stated), study 2 named effusion (not stated), study 3 named cardiomegaly
+    # (not stated), studies 4-5 named nothing; study 5 states effusion, a scored finding its prompt did not name
+    for r, hint in zip(rows, [["Pleural Effusion"], ["Pleural Effusion"], ["Cardiomegaly"], [], []]):
+        r["hint"] = hint
+    summ = M.summarize(M.score_reports(rows, chexbert, radgraph), training_texts=set())["subsets"]["all"]
+    fd = summ["pooled"]["fidelity"]
+    assert fd["named_findings"] == 3 and fd["reports_with_named_findings"] == 3
+    assert fd["stated_share"] == pytest.approx(1 / 3) and fd["stated_or_uncertain_share"] == pytest.approx(1 / 3)
+    assert fd["unnamed_finding_share"] == pytest.approx(1 / 5)
+    assert summ["sites"]["B"]["fidelity"]["named_findings"] == 1
+    assert summ["worst_site_v2"] == dict(site="A", proxy_error_rate_v2=0.5, always_normal_worst_v2=1.0)
+    plain = M.summarize(M.score_reports(_rows(), chexbert, radgraph), training_texts=set())["subsets"]["all"]
+    assert plain["pooled"]["fidelity"] is None                              # no prompt list, no fidelity
+
+
 def test_mcnemar_one_sided():
     assert M.mcnemar_one_sided([False] * 6, [True] * 6)["p_one_sided"] == pytest.approx(1 / 64)
     assert M.mcnemar_one_sided([True, False], [True, False])["p_one_sided"] == 1.0          # no discordant pairs

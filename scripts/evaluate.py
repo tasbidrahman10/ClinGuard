@@ -6,7 +6,9 @@
 Downloads runs/<run_id>/generations/*.jsonl when --hf-repo is given, scores every report (CheXbert labels,
 proxy_v1 error, RadGraph-XL, BLEU-4, ROUGE-L) and writes into runs_eval/<run_id>/:
   dev_metrics.json      per site, pooled and worst site, for the subsets all / no_prior / novel_reference
-  dev_per_report.jsonl  per-report labels and scores (no report text; keep private all the same)
+  dev_per_report.jsonl  per-report labels and scores, and the findings named in the prompt if any (no report
+                        text; keep private all the same)
+Measures of I37: worst_site_v2 (the primary measure when run on generations_oracle) and fidelity.
 --subdir picks another generation folder of the run, e.g. generations_oracle (diagnosis prompt with the true
 findings, I32); its files are then named dev_metrics_<subdir>.json and dev_per_report_<subdir>.jsonl.
 --upload puts dev_metrics.json into the run folder of the HF repo. Report text never leaves the private
@@ -78,8 +80,11 @@ def main(argv=None):
         json.dump(summary, f, indent=1)
     with open(os.path.join(out, f"dev_per_report{tag}.jsonl"), "w") as f:
         for s in scored:
-            f.write(json.dumps({k: s[k] for k in ("site", "uid", "group", "needs_prior", "ref_labels", "hyp_labels",
-                                                  "proxy_error", "proxy_details", "radgraph", "rouge_l")}) + "\n")
+            row = {k: s[k] for k in ("site", "uid", "group", "needs_prior", "ref_labels", "hyp_labels", "proxy_error",
+                                     "proxy_details", "proxy_error_v2", "radgraph", "rouge_l")}
+            if s.get("hint") is not None:
+                row["hint"] = s["hint"]
+            f.write(json.dumps(row) + "\n")
     if a.upload and store:
         store.upload_files({f"runs/{run_id}/eval/dev_metrics{tag}.json": os.path.join(out, f"dev_metrics{tag}.json")},
                            f"{run_id}: development metrics ({metrics.PROXY_VERSION})")
@@ -100,6 +105,14 @@ def print_summary(summary):
         print(f"  {'':6s} asserts a finding {m['share_asserting_a_finding']:.0%} | finding recall {recall} | "
               f"distinct texts {m['distinct_text_share']:.0%} | most common text {m['top_text_share']:.0%} | "
               f"words {m['mean_words_generated']:.0f}")
+        fd = m.get("fidelity")
+        if fd and fd["named_findings"]:
+            print(f"  {'':6s} fidelity: states {fd['stated_share']:.0%} of the {fd['named_findings']} findings named in "
+                  f"the prompt ({fd['stated_or_uncertain_share']:.0%} counting hedged mentions) | states an unnamed "
+                  f"scored finding in {fd['unnamed_finding_share']:.0%} of reports")
+    w2 = s["worst_site_v2"]
+    print(f"  worst site (proxy_v2, I37): {w2['site']} error {w2['proxy_error_rate_v2']:.3f} "
+          f"(always-normal worst {w2['always_normal_worst_v2']:.3f})")
     w, v = s["worst_site"], s["vs_always_normal"]
     print(f"  worst site: {w['site']} proxy error {w['proxy_error_rate']:.3f} (always-normal worst {w['always_normal_worst']:.3f})")
     print(f"  vs always-normal, pooled, paired: model-only errors {v['model_only_errors']}, always-normal-only errors "

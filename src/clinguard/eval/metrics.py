@@ -201,6 +201,26 @@ def score_reports(rows, chexbert_label, radgraph_rewards):
     return out
 
 
+def fidelity(scored):
+    """Finding-report fidelity (I37, secondary measure 3), for reports written with findings in the prompt
+    (rows with a "hint": the CheXbert class names put in the prompt). None for reports without a prompt list.
+      stated_share: of all findings named in the prompts, the share the report states (CheXbert positive);
+      stated_or_uncertain_share: the same, counting a hedged mention (uncertain) as stated;
+      unnamed_finding_share: the share of reports that state (positive) a proxy_v2-scored finding the prompt
+        did not name."""
+    rows = [s for s in scored if s.get("hint") is not None]
+    if not rows:
+        return None
+    named = [(s["hyp_labels"][CHEXBERT_CLASSES.index(f)]) for s in rows for f in s["hint"]]
+    unnamed = [any(s["hyp_labels"][CHEXBERT_CLASSES.index(c)] == POS for c in PROXY_V2_FINDINGS if c not in s["hint"])
+               for s in rows]
+    return dict(n_reports=len(rows), reports_with_named_findings=sum(bool(s["hint"]) for s in rows),
+                named_findings=len(named),
+                stated_share=sum(v == POS for v in named) / len(named) if named else None,
+                stated_or_uncertain_share=sum(v in (POS, UNC) for v in named) / len(named) if named else None,
+                unnamed_finding_share=sum(unnamed) / len(rows))
+
+
 def group_metrics(scored):
     if not scored:
         return dict(n=0)
@@ -231,6 +251,7 @@ def group_metrics(scored):
         rouge_l=sum(s["rouge_l"] for s in scored) / n,
         mean_words_generated=sum(len(s["generated"].split()) for s in scored) / n,
         mean_words_reference=sum(len(s["reference"].split()) for s in scored) / n,
+        fidelity=fidelity(scored),
     )
 
 
@@ -248,9 +269,14 @@ def summarize(scored, training_texts):
         rated = {site: m["proxy_error_rate"] for site, m in per_site.items() if m["n"]}
         worst = max(rated, key=rated.get) if rated else None
         normal = {site: m["always_normal_error_rate"] for site, m in per_site.items() if m["n"]}
+        rated2 = {site: m["proxy_error_rate_v2"] for site, m in per_site.items() if m["n"]}
+        worst2 = max(rated2, key=rated2.get) if rated2 else None
+        normal2 = {site: m["always_normal_error_rate_v2"] for site, m in per_site.items() if m["n"]}
         out[name] = dict(sites=per_site, pooled=group_metrics(rows),
                          worst_site=dict(site=worst, proxy_error_rate=rated.get(worst),
                                          always_normal_worst=max(normal.values()) if normal else None),
+                         worst_site_v2=dict(site=worst2, proxy_error_rate_v2=rated2.get(worst2),   # I37 primary
+                                            always_normal_worst_v2=max(normal2.values()) if normal2 else None),
                          vs_always_normal=mcnemar_one_sided([s["proxy_error"] for s in rows],
                                                             [always_normal_error(s["ref_labels"]) for s in rows]),
                          vs_constant_report=mcnemar_one_sided([s["proxy_error"] for s in rows],
