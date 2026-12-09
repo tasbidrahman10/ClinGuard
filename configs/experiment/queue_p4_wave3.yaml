@@ -1,0 +1,15 @@
+# Phase 4, wave 3 (DECISIONS I42): seeds 22 and 33 of the core comparison at the settings chosen on seed 11
+# (I41): FedAvg lr 5e-4, fixed-q DiLoCo eta_out 0.7 (H 100), local-only lr 5e-4 at each site.
+# 10 runs, seed 22 first. Run by notebooks/kaggle_phase4.ipynb (wave list: configs/experiment/phase4_waves.yaml).
+# hours: expected T4-hours, used only to avoid starting a job that cannot finish inside the session.
+jobs:
+  - {config: configs/experiment/p4_fedavg_lr5e4_s22.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_diloco_q_eta07_s22.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_local_A_lr5e4_s22.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_local_B_lr5e4_s22.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_local_C_lr5e4_s22.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_fedavg_lr5e4_s33.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_diloco_q_eta07_s33.yaml, hours: 3.7}
+  - {config: configs/experiment/p4_local_A_lr5e4_s33.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_local_B_lr5e4_s33.yaml, hours: 1.4}
+  - {config: configs/experiment/p4_local_C_lr5e4_s33.yaml, hours: 1.4}

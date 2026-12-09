@@ -1,0 +1,7 @@
+# Phase 4 waves run by notebooks/kaggle_phase4.ipynb, in order (DECISIONS I39, I41, I42). The notebook reads this file
+# from GitHub at the start of every session, so a new wave needs only a push (and its git tag), not a new notebook.
+# tag: the code version the wave's runs start and resume at (a run refuses to resume under another commit).
+# Wave 1 (tag phase4-wave1) is finished (14 of 14) and no longer listed.
+waves:
+  - {tag: phase4-wave2, queue: configs/experiment/queue_p4_wave2.yaml}
+  - {tag: phase4-wave3, queue: configs/experiment/queue_p4_wave3.yaml}

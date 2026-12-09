@@ -1,0 +1,19 @@
+# Phase 4, wave 3 (DECISIONS I42): seed 33 of the core comparison, at the settings chosen on seed 11
+# in wave 1 (I41). Identical to configs/experiment/p4_local_C_lr5e4.yaml except the seed, which sets each site's training order
+# (the LoRA A file is shared and B starts at zero, so the order is the only random choice).
+method: p4_local_C_lr5e4
+sites: [C]
+partition: skew_v1
+seed: 33
+model: {pixels: 200704, micro_batch: 4, grad_accum: 1, lr: 5.0e-4, warmup_steps: 50, quant: nf4, kbit_prepare: false,
+        vision_fp16: true}
+engine: {H: 100, total_steps_per_site: 1000, eta_out: 1.0, mu: 0.0, weighting: uniform}
+lora: {a_file: shared/lora_A_r16_seed2026.safetensors, a_sha256: 9d927008b45ce51c3fc190f4dca23059290a9b2beaac43d16dccd9c2e0dbef56}
+diagnosis_prompt: {findings: [Enlarged Cardiomediastinum, Cardiomegaly, Lung Opacity, Lung Lesion, Atelectasis,
+                             Pleural Effusion, Fracture, Support Devices],
+                   train_labels: labels/chexbert_train.json, calib_labels: labels/chexbert_calibration.json,
+                   predictions: classifier/xrv-pc_fed/predictions.json,
+                   predictions_sha256: 6c5fc774234d94b729d064869b7bb2ef5072bf775bb03eaf8096594e28a09686,
+                   oracle_labels: diagnostics/dev_ref_labels_chexbert.json,
+                   oracle_sha256: f9a1e644fafd386a90a965e6c002cd753a2974a71900ba3b1979d01bc25a89e4}
+eval: {dev_sites: [A, B, C], gen_batch: 8, max_new_tokens: 160}
